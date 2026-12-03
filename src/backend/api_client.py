@@ -3,12 +3,7 @@ import requests
 import time
 import logging
 import re
-import urllib3
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Dict, Optional, Any
-
-# Disable SSL warnings for BEU legacy ASPX servers
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -20,165 +15,162 @@ TOKEN_URL = "https://beu-bih.ac.in/backend/v1/result/token"
 class BEUApiClient:
     def __init__(self):
         self.session = requests.Session()
-        self.session.verify = False  # Critical for old BEU ASPX portals with expired certs
+        # Keep normal TLS certificate verification enabled and identify this client
+        # honestly. A single session also keeps BEU's one-use token flow consistent.
         self.session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept': 'application/json, text/plain, */*',
-            'Referer': 'https://beu-bih.ac.in/result-one',
+            "User-Agent": "BEUFlash/2.0 (https://github.com/SONUKR321-hub/flash-beu-results)",
+            "Accept": "application/json, text/plain, */*",
+            "Referer": "https://beu-bih.ac.in/result-one",
         })
+        self.request_delay_seconds = 0.75
+        self.last_error = None
+
+    @staticmethod
+    def _verification_state(response) -> Optional[str]:
+        """Return a stop reason for a challenge or access/rate-limit response."""
+        if response.status_code == 429:
+            return "rate_limited"
+        body = (response.text or "").casefold()
+        challenge_markers = (
+            "captcha", "cloudflare", "cf-challenge", "challenge-platform",
+            "verify you are human", "human verification",
+        )
+        if any(marker in body for marker in challenge_markers):
+            return "verification_required"
+        if response.status_code == 403:
+            return "access_denied"
+        return None
 
     def fetch_result(self, registration_no: str, semester: str, batch_year: int, exam_held: str) -> Optional[Dict[str, Any]]:
-        """
-        Fetches a single result from the BEU API or legacy ASPX portals.
-        """
-        # Explicit markers used for automated fetching
+        """Fetch one result. Stop immediately if BEU requests verification or rate-limits."""
+        self.last_error = None
+
         if exam_held == "ASPX_2023_SEM1":
             return self._fetch_aspx_2023_sem1(registration_no)
         if exam_held == "ASPX_2023_SEM2":
             return self._fetch_aspx_2023_sem2(registration_no)
 
-        # Dynamic routing for UI searches based on target batch and semester
         try:
             b_yr = int(batch_year)
             if b_yr == 23 and semester == "I":
                 return self._fetch_aspx_2023_sem1(registration_no)
             if b_yr == 23 and semester == "II":
                 return self._fetch_aspx_2023_sem2(registration_no)
-        except Exception:
-            pass
-
-        # 1. Fetch a fresh single-use token from the BEU API
-        token = None
-        try:
-            r_token = self.session.get(TOKEN_URL, timeout=10)
-            if r_token.status_code == 200:
-                token = r_token.json().get("token")
-            else:
-                logger.error(f"Failed to fetch token: {r_token.status_code} - {r_token.text}")
-        except Exception as e:
-            logger.error(f"Error fetching token: {e}")
-
-        if not token:
-            logger.warning(f"Could not proceed for {registration_no} due to missing token.")
+        except (TypeError, ValueError):
+            self.last_error = "invalid_lookup"
             return None
 
-        # 2. Fetch result using the single-use token
+        try:
+            token_response = self.session.get(TOKEN_URL, timeout=10)
+            block_state = self._verification_state(token_response)
+            if block_state:
+                self.last_error = block_state
+                return None
+            if token_response.status_code != 200:
+                self.last_error = "api_unavailable"
+                logger.warning("BEU token endpoint returned HTTP %s.", token_response.status_code)
+                return None
+            token = token_response.json().get("token")
+        except (requests.RequestException, ValueError) as e:
+            self.last_error = "api_unavailable"
+            logger.warning("BEU token request failed: %s", e)
+            return None
+
+        if not token:
+            self.last_error = "api_unavailable"
+            logger.warning("BEU did not return an API token.")
+            return None
+
         params = {
             "year": batch_year,
             "redg_no": registration_no,
             "semester": semester,
             "exam_held": exam_held,
-            "token": token
+            "token": token,
         }
-
-        # Debug: Print the exact URL being requested (excluding raw token details for brevity)
-        print(f"DEBUG FETCH: {BASE_URL} params={{'year': {batch_year}, 'redg_no': {registration_no}, 'semester': '{semester}', 'exam_held': '{exam_held}', 'token': '...'}}")
-
         try:
             response = self.session.get(BASE_URL, params=params, timeout=10)
-            print(f"DEBUG STATUS: {response.status_code} for {registration_no}")
-            
+            block_state = self._verification_state(response)
+            if block_state:
+                self.last_error = block_state
+                return None
+
             if response.status_code == 200:
                 try:
                     data = response.json()
-                    # The API returns structured data. We need to check 'status' or content.
-                    # Based on reference, it returns { "status": 200, "data": { ... } }
-                    if data.get("status") == 200 and data.get("data"):
-                         return data["data"]
+                    api_status = data.get("status")
+                    if api_status in (429, "429"):
+                        self.last_error = "rate_limited"
+                    elif api_status in (401, 403, "401", "403"):
+                        self.last_error = "access_denied"
+                    if api_status == 200 and data.get("data"):
+                        return data["data"]
                 except ValueError:
-                    logger.error(f"Invalid JSON response for {registration_no}")
-            
+                    self.last_error = "api_unavailable"
+                    logger.warning("BEU returned a non-JSON result response.")
+            elif response.status_code >= 500:
+                self.last_error = "api_unavailable"
+                logger.warning("BEU result endpoint returned HTTP %s.", response.status_code)
             return None
         except requests.RequestException as e:
-            logger.warning(f"Request failed for {registration_no}: {e}")
+            self.last_error = "api_unavailable"
+            logger.warning("BEU result request failed: %s", e)
             return None
 
-
-    def find_active_colleges(
+    def fetch_batch_results(
         self,
+        start_reg: int,
+        end_reg: int,
         branch_code: str,
+        college_code: Any,
         batch_year: int,
         semester: str,
         exam_held: str,
-        college_codes_list: List[str]
-    ) -> List[str]:
-        """
-        Probes a list of colleges (rolls 001 and 002) in parallel to find which ones offer the branch
-        and have results published for this semester/exam session.
-        """
-        active_colleges = []
-        tasks = {}
-        
-        # Adjust thread pool size dynamically up to 60 workers
-        max_workers = min(60, len(college_codes_list) * 2)
-        
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            for c_code in college_codes_list:
-                for roll in ["001", "002"]:
-                    reg_no = f"{batch_year}{branch_code}{c_code}{roll}"
-                    # Probing using fetch_result
-                    future = executor.submit(self.fetch_result, reg_no, semester, batch_year, exam_held)
-                    tasks[future] = c_code
-                    
-            for future in as_completed(tasks):
-                c_code = tasks[future]
-                res = future.result()
-                if res and c_code not in active_colleges:
-                    active_colleges.append(c_code)
-                    
-        return active_colleges
-
-    def fetch_batch_results(
-        self, 
-        start_reg: int, 
-        end_reg: int, 
-        branch_code: str, 
-        college_code: Any, 
-        batch_year: int, 
-        semester: str, 
-        exam_held: str,
         include_lateral: bool = False,
-        workers: Optional[int] = None
+        workers: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Fetches results for a range of students.
-        Supports single college_code (str) or multiple college_codes (list/tuple/set/iterable).
+        Fetch a bounded range sequentially using the official BEU API.
+
+        The workers argument remains for compatibility, but is intentionally not
+        used: concurrent requests can race BEU's one-use token and trigger
+        rate limits or verification challenges.
         """
         if isinstance(college_code, str):
             colleges = [college_code]
         else:
             colleges = list(college_code)
 
-        results = []
-        tasks = {}
+        results: List[Dict[str, Any]] = []
+        self.last_error = None
+        if end_reg < start_reg or not colleges:
+            self.last_error = "invalid_range"
+            return results
 
-        # Generator for registration numbers across all target colleges
+        record_count = (end_reg - start_reg + 1 + (30 if include_lateral else 0)) * len(colleges)
+        if record_count > 200:
+            self.last_error = "range_too_large"
+            return results
+
         def generate_reg_nos():
             for c_code in colleges:
-                # Regular students
-                for i in range(start_reg, end_reg + 1):
-                    yield f"{batch_year}{branch_code}{c_code}{i:03d}", batch_year
-                
-                # Lateral Entry (LE) students
+                for roll in range(start_reg, end_reg + 1):
+                    yield f"{batch_year}{branch_code}{c_code}{roll:03d}", batch_year
                 if include_lateral:
                     le_batch = batch_year + 1
-                    for i in range(901, 931):
-                        yield f"{le_batch}{branch_code}{c_code}{i:03d}", le_batch
+                    for roll in range(901, 931):
+                        yield f"{le_batch}{branch_code}{c_code}{roll:03d}", le_batch
 
-        # Adjust workers dynamically if fetching multiple colleges in parallel
-        if workers is None:
-            workers = min(60, len(colleges) * 15)
+        reg_nos = list(generate_reg_nos())
+        for index, (reg_no, year_param) in enumerate(reg_nos):
+            result = self.fetch_result(reg_no, semester, year_param, exam_held)
+            if result:
+                results.append(result)
+            if self.last_error:
+                break
+            if index < len(reg_nos) - 1:
+                time.sleep(self.request_delay_seconds)
 
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            for reg_no, year_param in generate_reg_nos():
-                future = executor.submit(self.fetch_result, reg_no, semester, year_param, exam_held)
-                tasks[future] = reg_no
-
-            for future in as_completed(tasks):
-                res = future.result()
-                if res:
-                    results.append(res)
-        
         return results
 
 
@@ -203,6 +195,10 @@ class BEUApiClient:
         """Generic ASPX scraper for BEU legacy result portals."""
         try:
             res = self.session.get(url, timeout=10)
+            block_state = self._verification_state(res)
+            if block_state:
+                self.last_error = block_state
+                return None
             viewstate_match = re.search(r'id="__VIEWSTATE"\s+value="([^"]+)"', res.text)
             eventval_match = re.search(r'id="__EVENTVALIDATION"\s+value="([^"]+)"', res.text)
             if not viewstate_match or not eventval_match:
@@ -214,6 +210,10 @@ class BEUApiClient:
                 "ctl00$ContentPlaceHolder1$Button_Show": "Show Result"
             }
             res_post = self.session.post(url, data=data, timeout=10)
+            block_state = self._verification_state(res_post)
+            if block_state:
+                self.last_error = block_state
+                return None
             html = res_post.text
             if "You may have entered a Wrong Registration Number" in html and "StudentNameLabel" not in html:
                 return None
@@ -283,5 +283,6 @@ class BEUApiClient:
                 "raw_html": html,
             }
         except requests.RequestException as e:
-            logger.warning(f"ASPX legacy request failed for {registration_no}: {e}")
+            self.last_error = "api_unavailable"
+            logger.warning("ASPX legacy request failed for %s: %s", registration_no, e)
         return None

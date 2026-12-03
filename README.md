@@ -6,13 +6,14 @@ Built with modern technologies to provide real-time insights, analytics, and AI-
 
 ## ✨ Features
 
--   **⚡ Ultra-Fast API Fetching**: Directly communicates with BEU servers for rapid data retrieval.
+-   **BEU API lookups**: Fetches a bounded range from one selected college sequentially.
+-   **CAPTCHA-safe behavior**: Stops when BEU requests verification and directs users to the official result portal.
+-   **Manual CSV import**: Analyze result summaries obtained through BEU's official portal without automating CAPTCHA.
 -   **🤖 AI Assistant**: Ask questions about results using Google Gemini AI (e.g., "What's my SGPA?", "Who are the toppers?")
--   **🔄 Auto-Refresh**: Automatically checks for new results at configurable intervals
--   **📊 Batch Analytics**: Visualization of Pass/Fail rates, SGPA distribution, and more.
--   **🏆 Topper Leaderboard**: Automatically identifies and highlights the top performers.
--   **📥 Data Export**: Download results in CSV format for offline usage.
--   **🎨 Premium UI**: A clean, responsive, mobile-friendly dashboard interface.
+-   **📊 Batch Analytics**: Visualize pass/fail rates, SGPA distribution, and more.
+-   **🏆 Topper Leaderboard**: Identify the top performers in the imported or fetched data.
+-   **📥 Data Export**: Download the current results as CSV for offline use.
+-   **🎨 Responsive UI**: A clean, mobile-friendly dashboard interface.
 
 ## 🚀 Getting Started
 
@@ -43,7 +44,7 @@ streamlit run app.py
 Use the sidebar to select:
 -   **Batch Year**: The admission year (e.g., 24 for 2024).
 -   **College & Branch**: Select from the comprehensive list of BEU institutions.
--   **Range**: Define the roll number range to fetch.
+-   **Range**: Define a roll-number range (maximum 200 registrations per lookup).
 
 ### Advanced Features
 
@@ -57,10 +58,11 @@ Use the sidebar to select:
    - "How many students passed?"
    - "What's my performance compared to the class?"
 
-#### 🔄 Auto-Refresh
-1. Enable "Auto-Refresh Results" in the sidebar
-2. Set refresh interval (1-30 minutes)
-3. The app will automatically check for new results and notify you
+#### CAPTCHA-safe lookup and CSV import
+- If BEU requests CAPTCHA or human verification, the app stops the lookup. It does not solve or bypass the challenge.
+- Open the official BEU result portal, complete the verification there, and use BEU's own result page to obtain the information.
+- Use the app's **Import results after manual BEU verification** panel to download the CSV template, enter the result summaries you are allowed to handle, and load the CSV for analytics.
+- Uploaded CSV files are processed by the Streamlit server. For private class records, run the app locally.
 
 ## 📝 Credits
 
