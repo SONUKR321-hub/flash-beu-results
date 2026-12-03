@@ -43,7 +43,7 @@ After deployment, you need to add the Gemini API key:
 3. Add this content:
 
 ```toml
-GEMINI_API_KEY = "AIzaSyCeU5Nb77TfHqWD-pzuTamq3YYGAHaocj0"
+GEMINI_API_KEY = "YOUR_GEMINI_API_KEY"
 ```
 
 4. Click **Save**
@@ -57,7 +57,7 @@ Your app will be live at: `https://[your-app-name].streamlit.app`
 
 ## 🔐 Security Note
 
-The API key is now stored securely in Streamlit Cloud secrets and is NOT visible in your code or repository.
+Keep the real API key only in Streamlit Cloud secrets. Never commit it to the repository. A key was present in this guide's history, so rotate it in Google AI Studio before using Gemini.
 
 ## ✅ What's Changed
 
