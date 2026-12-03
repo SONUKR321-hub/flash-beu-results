@@ -57,7 +57,7 @@ Your app will be live at: `https://[your-app-name].streamlit.app`
 
 ## 🔐 Security Note
 
-Keep the real API key only in Streamlit Cloud secrets. Never commit it to the repository. A key was present in this guide's history, so rotate it in Google AI Studio before using Gemini.
+Keep the real API key only in Streamlit Cloud secrets. Never commit it to the repository. A key was present in an earlier version of this guide, so rotate that key in Google AI Studio before using Gemini.
 
 ## ✅ What's Changed
 
@@ -77,5 +77,5 @@ Keep the real API key only in Streamlit Cloud secrets. Never commit it to the re
 - Check the exact secret name matches: `GEMINI_API_KEY`
 
 **BEU API not fetching results?**
-- This is a backend issue - verify the BEU website is accessible
-- Try different date ranges in the auto-probe
+- Select the exam session manually and choose a smaller registration range.
+- If BEU requests CAPTCHA or human verification, use its official result portal and import the results through the CSV panel.

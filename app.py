@@ -22,6 +22,8 @@ if 'backend.data_processing' in sys.modules:
     importlib.reload(sys.modules['backend.data_processing'])
 if 'backend.constants' in sys.modules:
     importlib.reload(sys.modules['backend.constants'])
+if 'backend.manual_import' in sys.modules:
+    importlib.reload(sys.modules['backend.manual_import'])
 
 from backend.api_client import BEUApiClient
 from backend.data_processing import (
@@ -34,6 +36,7 @@ from backend.constants import (
     BRANCH_CODES, COLLEGE_CODES, COLLEGE_LOCATIONS,
     SEMESTERS, SEMESTER_MAPPING, BRANCH_SHORT_NAMES,
 )
+from backend.manual_import import load_manual_results_csv, template_csv_bytes
 
 
 # ── Page Config ──────────────────────────────────────────────────────────────
@@ -165,7 +168,10 @@ def render_student_scorecard(student, df_filtered):
 
     # ── Official BEU Marksheet (PDF-style) ───────────────────────────
     st.markdown("#### 📄 Official Marksheet")
-    
+    if str(student.get("Source", "")) == "Imported CSV":
+        st.info("This record came from your CSV. Full subject marks are shown only if they were included in the file.")
+        return
+
     reg_no_str = str(student.get('Registration No', ''))
     batch = int(reg_no_str[:2]) if len(reg_no_str) >= 2 and reg_no_str[:2].isdigit() else 23
     r_marksheet = BEUApiClient().fetch_result(reg_no_str, student.get('Semester', 'I'), batch, str(student.get('Exam Held', '')))
@@ -515,11 +521,11 @@ with st.sidebar:
     semester_roman = SEMESTER_MAPPING[semester_num]
 
     st.markdown("### Institution")
-    college_options = ["ALL"] + list(COLLEGE_CODES.keys())
+    college_options = list(COLLEGE_CODES.keys())
     college_code = st.selectbox(
         "College",
         options=college_options,
-        format_func=lambda x: "ALL 38 COLLEGES" if x == "ALL" else f"{x} - {COLLEGE_CODES.get(x, x)}",
+        format_func=lambda x: f"{x} - {COLLEGE_CODES.get(x, x)}",
         index=college_options.index("107"),
     )
 
@@ -544,15 +550,13 @@ with st.sidebar:
     
     exam_override = st.selectbox(
         "Manual Exam Session Override (Optional)",
-        ["Auto-Detect", "February/2026", "January/2026", "December/2025", "November/2025", "July/2025", "May/2025", "Dec/2024", "Sep/2024", "Aug/2024", "July/2024", "May/2024", "Dec/2023"],
+        ["Auto-Detect", "April/2026", "February/2026", "January/2026", "December/2025", "November/2025", "July/2025", "May/2025", "Dec/2024", "Sep/2024", "Aug/2024", "July/2024", "May/2024", "Dec/2023"],
         index=0
     )
     
-    enable_auto_refresh = st.checkbox("🔄 Auto-Refresh Results", value=False)
-    if enable_auto_refresh:
-        refresh_interval = st.number_input("Refresh Interval (minutes)", min_value=1, max_value=30, value=5)
-    else:
-        refresh_interval = 5
+    st.caption("Background auto-refresh is disabled to avoid repeated requests to BEU.")
+    enable_auto_refresh = False
+    refresh_interval = 5
 
     st.markdown("---")
 
@@ -560,16 +564,16 @@ with st.sidebar:
     if st.button("🚀 Fetch Results", use_container_width=True, type="primary"):
         client = BEUApiClient()
 
-        with st.spinner("Analyzing exam sessions and active institutions..."):
+        with st.spinner("Checking the selected college and exam session..."):
             detected_date = None
-            probe_college = college_code if college_code != "ALL" else "107"
+            probe_college = college_code
             
             # 1. Determine the exam session (date)
             if exam_override != "Auto-Detect":
                 detected_date = exam_override
             else:
                 dates = [
-                    "February/2026", "January/2026", "December/2025", "November/2025", "July/2025", "May/2025",
+                    "April/2026", "February/2026", "January/2026", "December/2025", "November/2025", "July/2025",
                     "Dec/2024", "Sep/2024", "Aug/2024",
                     "July/2024", "May/2024", "Dec/2023",
                 ]
@@ -581,37 +585,26 @@ with st.sidebar:
                 my_bar = st.progress(0, text="Searching for correct exam session...")
                 for idx, date in enumerate(dates):
                     st.toast(f"Probing session: {date}...", icon="🔍")
-                    # Try probing a small range to see if there is any data for the probe college
+                    # Probe only the first requested registration number for this session.
                     probe_results = client.fetch_batch_results(
-                        start_reg, start_reg + 2, branch_code, probe_college, batch_year, semester_roman, date, include_lateral
+                        start_reg, start_reg, branch_code, probe_college, batch_year, semester_roman, date
                     )
+                    if client.last_error:
+                        break
                     if probe_results:
                         detected_date = date
                         st.toast(f"Found data in {date}!", icon="✅")
-                        my_bar.progress(100, text=f"Data found in {date}! Probing colleges...")
+                        my_bar.progress(100, text=f"Data found in {date}.")
                         break
                     my_bar.progress(int((idx + 1) / len(dates) * 100), text=f"Checking {date}...")
                 
                 if 'my_bar' in locals():
                     my_bar.empty()
 
-            if detected_date:
-                # 2. Find active colleges offering this branch for the detected date
-                all_colleges = list(COLLEGE_CODES.keys())
-                st.toast("Finding active colleges offering this branch...", icon="🏫")
-                active_colleges = client.find_active_colleges(
-                    branch_code, batch_year, semester_roman, detected_date, all_colleges
-                )
-                
-                if not active_colleges:
-                    # Fallback to at least the probe college
-                    active_colleges = [probe_college]
-                
-                st.toast(f"Found {len(active_colleges)} colleges offering this branch. Fetching all results in parallel...", icon="🚀")
-                
-                # Fetch all active colleges in parallel
+            if detected_date and not client.last_error:
+                st.info(f"Fetching only the selected college: {COLLEGE_CODES.get(probe_college, probe_college)}.")
                 raw_results = client.fetch_batch_results(
-                    start_reg, end_reg, branch_code, active_colleges,
+                    start_reg, end_reg, branch_code, probe_college,
                     batch_year, semester_roman, detected_date, include_lateral
                 )
             else:
@@ -619,22 +612,29 @@ with st.sidebar:
 
             if raw_results:
                 df = process_results_to_dataframe(raw_results)
-                # Keep full university-wide dataframe in session state for comparative rankings
+                # Keep the selected-college dataframe in session state for analysis.
                 st.session_state.results_df = df
                 st.session_state.batch_stats = analyze_batch_performance(df)
                 
-                fetched_count = len(df[df["College Code"].astype(str) == str(college_code)]) if college_code != "ALL" else len(df)
-                st.success(f"✅ Fetched university-wide results! Loaded {fetched_count} records for your college (out of {len(df)} total university-wide records).")
+                fetched_count = len(df)
+                st.success(f"✅ Loaded {fetched_count} results for {COLLEGE_CODES.get(college_code, college_code)}.")
+                if client.last_error:
+                    st.warning("BEU stopped the remaining lookups. Only the results received before the stop are shown.")
             else:
-                st.error("No results found in any recent exam session.")
-                st.info(f"Tried: ASPX 2023 portal, February/2026, January/2026, December/2025, November/2025, July/2025, May/2025, Dec/2024, Sep/2024, Aug/2024, July/2024, May/2024, Dec/2023.")
-                st.warning("**Tips:** Check batch year, semester, and branch code.")
-                if batch_year == 24:
-                    check_23 = client.fetch_batch_results(
-                        start_reg, start_reg, branch_code, probe_college, 23, "I", "Dec/2023", include_lateral
-                    )
-                    if check_23:
-                        st.success("✅ Found results for Batch 2023! Change Batch Year to **23**.")
+                if client.last_error == "verification_required":
+                    st.warning("BEU requires human verification for this lookup. This app stops here and does not solve or bypass CAPTCHA.")
+                    st.link_button("Open the official BEU result portal", "https://beu-bih.ac.in/result-one")
+                elif client.last_error == "rate_limited":
+                    st.warning("BEU is rate-limiting requests. The lookup stopped; wait before trying again.")
+                elif client.last_error == "access_denied":
+                    st.warning("BEU denied this request. No further lookups were sent.")
+                    st.link_button("Open the official BEU result portal", "https://beu-bih.ac.in/result-one")
+                elif client.last_error == "range_too_large":
+                    st.warning("This lookup exceeds the 200-registration limit. Choose a smaller range.")
+                elif client.last_error:
+                    st.warning("BEU could not complete the lookup. Try selecting the exam session manually.")
+                else:
+                    st.info("No matching result was returned. Check the batch year, semester, branch, and exam session.")
 
 
 # ── Main Header ───────────────────────────────────────────────────────────────
@@ -658,6 +658,45 @@ display:flex;align-items:center;justify-content:center;'>
 <span style='color:white;font-size:2rem;font-weight:700;letter-spacing:.05em;'>
 🏛️ बिहार इंजीनियरिंग विश्वविद्यालय
 </span></div>""", unsafe_allow_html=True)
+
+# ── CAPTCHA-safe fallback: import results obtained from BEU manually ──────────
+with st.expander("Import results after manual BEU verification"):
+    st.markdown(
+        "Open the official BEU result page, complete any human verification there, "
+        "and enter the result summary in the CSV template. This app will not solve "
+        "or bypass CAPTCHA."
+    )
+    st.link_button("Open official BEU result portal", "https://beu-bih.ac.in/result-one")
+    st.download_button(
+        "Download CSV template",
+        data=template_csv_bytes(),
+        file_name="beu-results-template.csv",
+        mime="text/csv",
+        key="download_manual_results_template",
+    )
+    st.caption(
+        "The uploaded CSV is processed by this Streamlit server. For private class files, "
+        "run the app locally and only process records you have permission to handle."
+    )
+    uploaded_results = st.file_uploader(
+        "Upload the completed result CSV",
+        type=["csv"],
+        key="manual_results_csv",
+    )
+    if st.button(
+        "Load imported results",
+        disabled=uploaded_results is None,
+        key="load_manual_results",
+    ):
+        try:
+            imported_df = load_manual_results_csv(uploaded_results.getvalue())
+            st.session_state.results_df = imported_df
+            st.session_state.batch_stats = analyze_batch_performance(imported_df)
+            st.session_state.quick_search_reg = None
+            st.session_state.show_full_analytics = True
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc))
 
 # Check if we should render Quick Scorecard or Full Dashboard
 if st.session_state.results_df is not None:
